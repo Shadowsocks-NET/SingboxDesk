@@ -34,6 +34,7 @@ public class MainWindow : Window
     private string _currentKey = "home";
     private TrayIcon? _tray;
     private bool _reallyClose;
+    private bool _openedOnce;
     private bool _suppressProxy;
 
     public MainWindow(AppServices app)
@@ -259,17 +260,27 @@ public class MainWindow : Window
 
     private void OnOpened(object? sender, EventArgs e)
     {
+        if (_openedOnce) return;
+        _openedOnce = true;
+
         var minimized = App.Args.Any(a => a.Equals("--minimized", StringComparison.OrdinalIgnoreCase)) ||
                         _app.Settings.Current.StartMinimized;
         if (minimized && _app.Settings.Current.TrayEnabled) Hide();
 
         if (_app.Settings.Current.AutoConnect && _app.Core.State == CoreState.Stopped)
-            _ = StartCurrentAsync();
+        {
+            Dispatcher.UIThread.Post(async () =>
+            {
+                try { await StartCurrentAsync(); }
+                catch (Exception ex) { Log.Error($"自动连接失败：{ex}"); }
+            });
+        }
     }
 
     private void OnClosing(object? sender, WindowClosingEventArgs e)
     {
-        if (!_reallyClose && _app.Settings.Current.CloseToTray && _app.Settings.Current.TrayEnabled)
+        var allowTray = e.CloseReason is not (WindowCloseReason.OSShutdown or WindowCloseReason.ApplicationShutdown);
+        if (!_reallyClose && allowTray && _app.Settings.Current.CloseToTray && _app.Settings.Current.TrayEnabled)
         {
             e.Cancel = true;
             Hide();
@@ -312,11 +323,18 @@ public class MainWindow : Window
 
     // ---------------------------------------------------------------- core / proxy
 
+    private void EnsureVisibleForDialog()
+    {
+        if (!IsVisible || WindowState == WindowState.Minimized)
+            ShowMain();
+    }
+
     public async Task StartCurrentAsync(bool? useTun = null)
     {
         var profile = _app.CurrentProfile;
         if (profile is null)
         {
+            EnsureVisibleForDialog();
             await Dialogs.MessageAsync(this, L.T("没有配置", "No profile"), L.T("请先在“配置”页创建一个配置。", "Create a profile first."), true);
             return;
         }
@@ -324,6 +342,7 @@ public class MainWindow : Window
         var tun = useTun ?? _app.Settings.Current.EnableTun;
         if (tun && !AdminHelper.IsElevated())
         {
+            EnsureVisibleForDialog();
             if (OperatingSystem.IsWindows())
             {
                 var elevate = await Dialogs.ConfirmAsync(this, L.T("需要管理员权限", "Administrator required"),
@@ -348,6 +367,7 @@ public class MainWindow : Window
         }
         catch (Exception ex)
         {
+            EnsureVisibleForDialog();
             await Dialogs.MessageAsync(this, L.T("启动失败", "Failed to start"), ex.Message, true);
         }
     }
@@ -377,8 +397,8 @@ public class MainWindow : Window
             {
                 Log.Warn(message);
                 _suppressProxy = true;
-                _app.Settings.Update(s => s.SystemProxy = false);
-                _suppressProxy = false;
+                try { _app.Settings.Update(s => s.SystemProxy = false); }
+                finally { _suppressProxy = false; }
             }
         }
         else
@@ -390,18 +410,21 @@ public class MainWindow : Window
     public void SetSystemProxy(bool enabled)
     {
         _suppressProxy = true;
-        _app.Settings.Update(s => s.SystemProxy = enabled);
-        _suppressProxy = false;
+        try { _app.Settings.Update(s => s.SystemProxy = enabled); }
+        finally { _suppressProxy = false; }
         ApplySystemProxy();
     }
 
-    private void OnSettingsChanged() => Dispatcher.UIThread.Post(() =>
+    private void OnSettingsChanged()
     {
-        if (_suppressProxy) return;
-        ApplySystemProxy();
-        UpdateStatus();
-        RebuildTrayMenu();
-    });
+        var suppressProxy = _suppressProxy;
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!suppressProxy) ApplySystemProxy();
+            UpdateStatus();
+            RebuildTrayMenu();
+        });
+    }
 
     private void OnCoreStateChanged(CoreState state)
     {

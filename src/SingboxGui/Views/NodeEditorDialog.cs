@@ -226,7 +226,9 @@ public sealed class NodeEditorDialog : Window
         sec.Margin = new Thickness(12, 0, 0, 0);
         row.Children.Add(sec);
         _form.Children.Add(row);
-        BuildTlsAndTransport(existing, defaultTls: false);
+        var currentTls = _existing?["tls"] as JsonObject;
+        var defaultTls = existing && currentTls is not null && currentTls["enabled"]?.GetValue<bool>() != false;
+        BuildTlsAndTransport(existing, defaultTls);
     }
 
     private void BuildVless(bool existing)
@@ -370,7 +372,19 @@ public sealed class NodeEditorDialog : Window
         }
         var existingPath = (string?)_existing?["transport"]?["path"] ?? (string?)_existing?["transport"]?["service_name"] ?? "";
         var path = Ui.Input("/", existing ? existingPath : "");
-        var host = Ui.Input("Host（可选）", existing ? (string?)_existing?["transport"]?["headers"]?["Host"] ?? "" : "");
+        var existingHost = "";
+        if (existing && _existing?["transport"] is JsonObject tr)
+        {
+            existingHost = tr["host"] switch
+            {
+                JsonArray arr => string.Join(", ", arr.Select(x => x?.ToString()).Where(x => !string.IsNullOrWhiteSpace(x))),
+                JsonNode node => node.ToString(),
+                _ => (string?)tr["headers"]?["Host"] ?? ""
+            };
+            if (string.IsNullOrWhiteSpace(existingHost))
+                existingHost = (string?)tr["headers"]?["Host"] ?? "";
+        }
+        var host = Ui.Input("Host（可选）", existingHost);
         AddRaw("transport", transport);
         AddRaw("path", path);
         AddRaw("host", host);
@@ -594,7 +608,11 @@ public sealed class NodeEditorDialog : Window
             if (host.Length > 0)
             {
                 if (transport == "ws") t["headers"] = new JsonObject { ["Host"] = host };
-                else t["host"] = new JsonArray(host);
+                else
+                {
+                    var hosts = host.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                    if (hosts.Length > 0) t["host"] = new JsonArray(hosts.Select(h => (JsonNode?)h).ToArray());
+                }
             }
         }
         ob["transport"] = t;

@@ -36,7 +36,7 @@ public static class Branding
             root.Measure(new Size(size, size));
             root.Arrange(new Rect(0, 0, size, size));
 
-            var bitmap = new RenderTargetBitmap(new PixelSize(size, size), new Vector(96, 96));
+            using var bitmap = new RenderTargetBitmap(new PixelSize(size, size), new Vector(96, 96));
             bitmap.Render(root);
             using var stream = new MemoryStream();
             bitmap.Save(stream, PngBitmapEncoderOptions.Default);
@@ -74,7 +74,7 @@ public static class Branding
             };
             root.Measure(new Size(size, size));
             root.Arrange(new Rect(0, 0, size, size));
-            var bitmap = new RenderTargetBitmap(new PixelSize(size, size), new Vector(96, 96));
+            using var bitmap = new RenderTargetBitmap(new PixelSize(size, size), new Vector(96, 96));
             bitmap.Render(root);
             var ms = new MemoryStream();
             bitmap.Save(ms, PngBitmapEncoderOptions.Default);

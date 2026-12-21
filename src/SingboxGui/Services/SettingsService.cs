@@ -15,6 +15,7 @@ public sealed class SettingsService : IDisposable
     private readonly object _gate = new();
     private readonly System.Threading.Timer _saveTimer;
     private bool _savePending;
+    private bool _disposed;
 
     public AppSettings Current { get; private set; } = new();
 
@@ -46,19 +47,26 @@ public sealed class SettingsService : IDisposable
     /// <summary>修改设置并触发防抖保存。</summary>
     public void Update(Action<AppSettings> mutate)
     {
+        var scheduleTimer = false;
         lock (_gate)
         {
             mutate(Current);
             _savePending = true;
+            scheduleTimer = !_disposed;
         }
-        _saveTimer.Change(400, Timeout.Infinite);
+        if (scheduleTimer) _saveTimer.Change(400, Timeout.Infinite);
         Changed?.Invoke();
     }
 
     public void QueueSave()
     {
-        lock (_gate) { _savePending = true; }
-        _saveTimer.Change(400, Timeout.Infinite);
+        var scheduleTimer = false;
+        lock (_gate)
+        {
+            _savePending = true;
+            scheduleTimer = !_disposed;
+        }
+        if (scheduleTimer) _saveTimer.Change(400, Timeout.Infinite);
     }
 
     public void Flush()
@@ -84,6 +92,13 @@ public sealed class SettingsService : IDisposable
 
     public void Dispose()
     {
+        lock (_gate)
+        {
+            if (_disposed) return;
+            _disposed = true;
+        }
+        try { _saveTimer.Change(Timeout.Infinite, Timeout.Infinite); } catch { }
         _saveTimer.Dispose();
+        Flush();
     }
 }

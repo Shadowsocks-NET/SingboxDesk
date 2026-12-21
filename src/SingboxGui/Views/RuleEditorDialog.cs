@@ -105,8 +105,16 @@ public sealed class RuleEditorDialog : Window
             var rule = new JsonObject();
             if (key is "port" or "source_port")
             {
-                var port = int.Parse(value);
-                rule[key] = new JsonArray(port);
+                var values = value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                if (values.Length == 0) throw new FormatException("请填写匹配值。");
+                var ports = new JsonArray();
+                foreach (var item in values)
+                {
+                    if (!int.TryParse(item, out var port) || port is < 1 or > 65535)
+                        throw new FormatException("端口无效。");
+                    ports.Add(port);
+                }
+                rule[key] = ports;
             }
             else
             {

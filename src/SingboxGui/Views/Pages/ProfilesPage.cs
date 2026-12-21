@@ -20,6 +20,7 @@ public sealed class ProfilesPage : PageBase
     private readonly TextBox _search;
     private readonly TextBlock _listCount;
     private readonly ContentControl _detailHost = new();
+    private readonly Control _detailShell;
     private readonly TextBlock _profileName = Ui.T("—", 18, Palette.TextPrimary, FontWeight.SemiBold);
     private readonly TextBlock _profilePath = Ui.Muted("");
     private readonly StackPanel _badgeHost = new() { Orientation = Orientation.Horizontal, Spacing = 6 };
@@ -63,7 +64,8 @@ public sealed class ProfilesPage : PageBase
         _tabs.Items.Add(new TabItem { Header = L.T("入站", "Inbounds"), Content = BuildInboundsTab() });
         _tabs.Items.Add(new TabItem { Header = L.T("JSON", "JSON"), Content = BuildJsonTab() });
 
-        _detailHost.Content = BuildDetailShell();
+        _detailShell = BuildDetailShell();
+        _detailHost.Content = _detailShell;
 
         var header = Header(L.T("配置", "Profiles"), L.T("管理 sing-box 配置、节点、路由与入站", "Manage sing-box profiles, nodes, routing and inbounds"),
             Ui.Btn(L.T("新建", "New"), async () => await NewProfileAsync(false), "primary", "plus", true),
@@ -175,6 +177,8 @@ public sealed class ProfilesPage : PageBase
     private void SelectProfile(ProfileInfo profile)
     {
         _selected = profile;
+        if (!ReferenceEquals(_detailHost.Content, _detailShell))
+            _detailHost.Content = _detailShell;
         App.Settings.Update(s => s.LastProfileId = profile.Id);
         RebuildList();
         ReloadConfig();
@@ -1115,12 +1119,17 @@ public sealed class ProfilesPage : PageBase
         _startBtn.IsEnabled = false;
         try
         {
-            if (App.Core.State == CoreState.Running)
+            var isSelectedRunning = App.Core.State == CoreState.Running && App.Core.RunningProfileId == _selected.Id;
+            if (isSelectedRunning)
             {
                 await Host.StopCurrentAsync();
             }
             else
             {
+                if (App.Core.State == CoreState.Running)
+                    await Host.StopCurrentAsync();
+                if (App.Settings.Current.LastProfileId != _selected.Id)
+                    App.Settings.Update(s => s.LastProfileId = _selected.Id);
                 await Host.StartCurrentAsync();
             }
         }

@@ -69,21 +69,26 @@ public static class Dialogs
     public static async Task MessageAsync(Window owner, string title, string message, bool isError = false)
     {
         var dialog = CreateBase(title, 470);
-        var panel = new StackPanel { Spacing = 14, Margin = new Thickness(22) };
-        if (isError)
-        {
-            panel.Children.Add(new Border
+        Control body = isError
+            ? new Border
             {
                 Background = Palette.DangerSoft,
                 CornerRadius = new CornerRadius(8),
                 Padding = new Thickness(12),
                 Child = Ui.T(message, 12.5, Palette.Danger)
-            });
-        }
-        else
+            }
+            : Ui.T(message, 13, Palette.TextSecondary);
+
+        var scroll = new ScrollViewer
         {
-            panel.Children.Add(Ui.T(message, 13, Palette.TextSecondary));
-        }
+            Content = body,
+            MaxHeight = 380,
+            HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
+            VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto
+        };
+
+        var panel = new StackPanel { Spacing = 14, Margin = new Thickness(22) };
+        panel.Children.Add(scroll);
 
         var ok = Ui.Btn("知道了", (Action?)null, "primary");
         ok.HorizontalAlignment = HorizontalAlignment.Right;
@@ -134,18 +139,27 @@ public static class Dialogs
         return result;
     }
 
-    public static async Task<bool> RunWithProgressAsync(Window owner, string title, Func<IProgress<(double progress, string status)>, Task> action)
+    public static Task<bool> RunWithProgressAsync(Window owner, string title, Func<IProgress<(double progress, string status)>, Task> action)
+        => RunWithProgressAsync(owner, title, (progress, _) => action(progress));
+
+    public static async Task<bool> RunWithProgressAsync(Window owner, string title, Func<IProgress<(double progress, string status)>, CancellationToken, Task> action)
     {
         var dialog = new ProgressDialog(title);
         var task = dialog.ShowDialog(owner);
         try
         {
-            await action(dialog.Progress);
+            await action(dialog.Progress, dialog.CancellationToken);
             dialog.Complete();
             await Task.Delay(350);
             try { dialog.Close(); } catch { }
             await task;
             return true;
+        }
+        catch (OperationCanceledException) when (dialog.CancellationToken.IsCancellationRequested)
+        {
+            try { dialog.Close(); } catch { }
+            await task;
+            return false;
         }
         catch (Exception ex)
         {
@@ -153,6 +167,10 @@ public static class Dialogs
             dialog.Fail(ex.Message);
             await task; // 等待用户关闭错误对话框
             return false;
+        }
+        finally
+        {
+            dialog.DisposeCancellation();
         }
     }
 
@@ -184,56 +202,104 @@ public static class Dialogs
         private readonly TextBlock _status;
         private readonly ProgressBar _bar;
         private readonly TextBlock _error;
+        private readonly ScrollViewer _errorScroll;
+        private readonly Button _cancel;
         private readonly Button _close;
+        private readonly CancellationTokenSource _cts = new();
+        private bool _finished;
+        private bool _ctsDisposed;
 
         public IProgress<(double progress, string status)> Progress { get; }
+        public CancellationToken CancellationToken => _cts.Token;
 
         public ProgressDialog(string title) : base()
         {
             Title = title;
             Width = 460;
+            MaxHeight = 520;
+            SizeToContent = SizeToContent.Height;
             CanResize = false;
             ShowInTaskbar = false;
             WindowStartupLocation = WindowStartupLocation.CenterOwner;
             Background = Palette.Bg;
             FontFamily = Ui.UiFont;
+            if (SingboxGui.App.MainWindow is { Icon: not null } mw) Icon = mw.Icon;
 
-            _status = Ui.T("准备中…", 12.5, Palette.TextSecondary);
+            _status = Ui.T(L.T("准备中…", "Preparing…"), 12.5, Palette.TextSecondary);
             _bar = new ProgressBar { Minimum = 0, Maximum = 100, Value = 0, Height = 6, CornerRadius = new CornerRadius(3) };
             _error = Ui.T("", 12, Palette.Danger);
-            _error.IsVisible = false;
+            _errorScroll = new ScrollViewer
+            {
+                Content = _error,
+                MaxHeight = 200,
+                IsVisible = false,
+                HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
+                VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto
+            };
+            _cancel = Ui.Btn("取消", (Action?)null, "secondary");
+            _cancel.Click += (_, _) => CancelOperation();
             _close = Ui.Btn("关闭", (Action?)null, "secondary");
             _close.IsVisible = false;
-            _close.HorizontalAlignment = HorizontalAlignment.Right;
             _close.Click += (_, _) => Close();
+
+            var buttons = Ui.Row(8, _cancel, _close);
+            buttons.HorizontalAlignment = HorizontalAlignment.Right;
 
             var panel = new StackPanel { Spacing = 14, Margin = new Thickness(22) };
             panel.Children.Add(Ui.T(title, 15, Palette.TextPrimary, FontWeight.SemiBold));
             panel.Children.Add(_bar);
             panel.Children.Add(_status);
-            panel.Children.Add(_error);
-            panel.Children.Add(_close);
+            panel.Children.Add(_errorScroll);
+            panel.Children.Add(buttons);
             Content = panel;
+
+            Closing += (_, _) =>
+            {
+                if (!_finished && !_ctsDisposed)
+                {
+                    try { _cts.Cancel(); } catch { }
+                }
+            };
 
             Progress = new Progress<(double, string)>(value => Dispatcher.UIThread.Post(() =>
             {
+                if (_finished || _ctsDisposed || _cts.IsCancellationRequested) return;
                 _bar.Value = Math.Clamp(value.Item1 * 100, 0, 100);
                 _status.Text = value.Item2;
             }));
         }
 
+        private void CancelOperation()
+        {
+            if (_finished || _ctsDisposed || _cts.IsCancellationRequested) return;
+            _cancel.IsEnabled = false;
+            _status.Text = L.T("正在取消…", "Cancelling…");
+            try { _cts.Cancel(); } catch { }
+        }
+
         public void Complete()
         {
+            _finished = true;
+            _cancel.IsVisible = false;
             _bar.Value = 100;
-            _status.Text = "完成";
+            _status.Text = L.T("完成", "Done");
         }
 
         public void Fail(string message)
         {
+            _finished = true;
+            _cancel.IsVisible = false;
             _error.Text = message;
-            _error.IsVisible = true;
-            _status.Text = "操作失败";
+            _errorScroll.IsVisible = true;
+            _status.Text = L.T("操作失败", "Failed");
             _close.IsVisible = true;
+        }
+
+        internal void DisposeCancellation()
+        {
+            if (_ctsDisposed) return;
+            _ctsDisposed = true;
+            _cts.Dispose();
         }
     }
 }

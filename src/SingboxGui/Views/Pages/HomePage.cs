@@ -27,6 +27,7 @@ public sealed class HomePage : PageBase
 
     private readonly List<string> _logLines = new();
     private readonly object _logGate = new();
+    private readonly object _trafficGate = new();
     private List<string> _profileIds = new();
     private bool _logDirty;
     private TrafficSample _sample;
@@ -51,7 +52,11 @@ public sealed class HomePage : PageBase
         _connectBtn.Width = 150;
         _connectBtn.Height = 44;
         _connectBtn.FontSize = 14;
-        _connectBtn.Click += async (_, _) => await ToggleConnectionAsync();
+        _connectBtn.Click += async (_, _) =>
+        {
+            try { await ToggleConnectionAsync(); }
+            catch (Exception ex) { Log.Error($"连接操作失败：{ex}"); }
+        };
 
         _tunSwitch = Ui.Switch(App.Settings.Current.EnableTun, v =>
         {
@@ -173,7 +178,11 @@ public sealed class HomePage : PageBase
         {
             var top = TopLevel.GetTopLevel(this);
             if (top?.Clipboard is not null)
-                await top.Clipboard.SetTextAsync(string.Join('\n', _logLines));
+            {
+                string text;
+                lock (_logGate) text = string.Join('\n', _logLines);
+                await top.Clipboard.SetTextAsync(text);
+            }
         });
         var clear = Ui.IconBtn("trash", L.T("清空日志", "Clear"), () =>
         {
@@ -427,14 +436,19 @@ public sealed class HomePage : PageBase
         }
     }
 
-    private void OnTraffic(TrafficSample sample) => _sample = sample;
+    private void OnTraffic(TrafficSample sample)
+    {
+        lock (_trafficGate) _sample = sample;
+    }
 
     private void OnTick(object? sender, EventArgs e)
     {
         if (App.Core.State == CoreState.Running)
         {
-            _upValue.Text = Format.Speed(_sample.Up);
-            _downValue.Text = Format.Speed(_sample.Down);
+            TrafficSample sample;
+            lock (_trafficGate) sample = _sample;
+            _upValue.Text = Format.Speed(sample.Up);
+            _downValue.Text = Format.Speed(sample.Down);
             _upTotal.Text = L.T("累计 ", "Total ") + Format.Bytes(_uploadTotal);
             _downTotal.Text = L.T("累计 ", "Total ") + Format.Bytes(_downloadTotal);
             _uptimeValue.Text = Format.Duration(DateTime.Now - (App.Core.StartedAt ?? DateTime.Now));

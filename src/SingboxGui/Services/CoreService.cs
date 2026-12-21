@@ -172,34 +172,52 @@ public sealed class CoreService : IDisposable
 
     public async Task StartAsync(string profileId, bool useTun = false)
     {
-        if (State is CoreState.Running or CoreState.Starting)
-            throw new InvalidOperationException("内核已在运行。");
-
-        var core = ResolveCorePath() ?? throw new InvalidOperationException("未找到 sing-box 内核。请在设置中指定或下载内核。");
-        var profile = _profiles.Get(profileId) ?? throw new InvalidOperationException("配置不存在。");
-        var config = _profiles.ReadConfig(profileId);
-
-        if (useTun)
+        CoreState prevState;
+        lock (_gate)
         {
-            var inbounds = ConfigFactory.Inbounds(config);
-            var hasTun = inbounds.OfType<JsonObject>().Any(i => (string?)i["type"] == "tun");
-            if (!hasTun)
-            {
-                inbounds.Add(ConfigFactory.TunInbound(_settings.Current.TunAutoRoute, _settings.Current.TunStrictRoute));
-                if (config["inbounds"] is null) config["inbounds"] = inbounds;
-            }
+            if (State is CoreState.Running or CoreState.Starting or CoreState.Stopping)
+                throw new InvalidOperationException("内核已在运行。");
+            prevState = State;
+            State = CoreState.Starting;
+            _stderr.Clear();
+            LastError = null;
+            Pid = null;
+            RunningProfileId = null;
+            StartedAt = null;
         }
+        NotifyStateChanged(CoreState.Starting);
 
-        var runtime = ConfigFactory.BuildRuntimeConfig(config, _settings.Current);
-        AppPaths.EnsureCreated();
-        var runtimePath = Path.Combine(AppPaths.RunDir, $"{AppPaths.SafeFileName(profileId)}.json");
-        File.WriteAllText(runtimePath, runtime.ToJsonString(ProfileService.ConfigJsonOptions));
-        RuntimeConfigPath = runtimePath;
+        string core;
+        ProfileInfo profile;
+        string runtimePath;
+        try
+        {
+            core = ResolveCorePath() ?? throw new InvalidOperationException("未找到 sing-box 内核。请在设置中指定或下载内核。");
+            profile = _profiles.Get(profileId) ?? throw new InvalidOperationException("配置不存在。");
+            var config = _profiles.ReadConfig(profileId);
 
-        lock (_gate) _stderr.Clear();
-        LastError = null;
-        Pid = null;
-        SetState(CoreState.Starting);
+            if (useTun)
+            {
+                var inbounds = ConfigFactory.Inbounds(config);
+                var hasTun = inbounds.OfType<JsonObject>().Any(i => (string?)i["type"] == "tun");
+                if (!hasTun)
+                {
+                    inbounds.Add(ConfigFactory.TunInbound(_settings.Current.TunAutoRoute, _settings.Current.TunStrictRoute));
+                    if (config["inbounds"] is null) config["inbounds"] = inbounds;
+                }
+            }
+
+            var runtime = ConfigFactory.BuildRuntimeConfig(config, _settings.Current);
+            AppPaths.EnsureCreated();
+            runtimePath = Path.Combine(AppPaths.RunDir, $"{AppPaths.SafeFileName(profileId)}.json");
+            File.WriteAllText(runtimePath, runtime.ToJsonString(ProfileService.ConfigJsonOptions));
+            RuntimeConfigPath = runtimePath;
+        }
+        catch
+        {
+            SetState(prevState);
+            throw;
+        }
 
         var workDir = Path.GetDirectoryName(profile.FilePath)!;
         var psi = new ProcessStartInfo(core)
@@ -242,13 +260,30 @@ public sealed class CoreService : IDisposable
         {
             _process = process;
         }
-        if (!process.Start())
+        bool started;
+        try
+        {
+            started = process.Start();
+        }
+        catch (Exception ex)
         {
             lock (_gate)
             {
                 if (ReferenceEquals(_process, process)) _process = null;
             }
             process.Dispose();
+            LastError = ex.Message;
+            SetState(CoreState.Error);
+            throw;
+        }
+        if (!started)
+        {
+            lock (_gate)
+            {
+                if (ReferenceEquals(_process, process)) _process = null;
+            }
+            process.Dispose();
+            LastError = "内核启动失败。";
             SetState(CoreState.Error);
             throw new InvalidOperationException("内核启动失败。");
         }
@@ -264,26 +299,36 @@ public sealed class CoreService : IDisposable
 
         // 给进程一点时间暴露启动错误
         await Task.Delay(700);
-        if (process.HasExited)
+        bool exited;
+        lock (_gate)
         {
-            var err = BuildExitError(process.ExitCode);
-            lock (_gate)
+            if (!ReferenceEquals(_process, process) || State != CoreState.Starting)
+                return;
+            exited = process.HasExited;
+            if (!exited)
             {
-                if (ReferenceEquals(_process, process))
-                {
-                    _process = null;
-                    Pid = null;
-                    StartedAt = null;
-                    RunningProfileId = null;
-                }
+                State = CoreState.Running;
             }
+            else
+            {
+                _process = null;
+                Pid = null;
+                StartedAt = null;
+                RunningProfileId = null;
+            }
+        }
+        if (exited)
+        {
+            var exitCode = -1;
+            try { exitCode = process.ExitCode; } catch { }
+            var err = BuildExitError(exitCode);
             try { process.Dispose(); } catch { }
             LastError = err;
             SetState(CoreState.Error);
             throw new InvalidOperationException(err);
         }
 
-        SetState(CoreState.Running);
+        NotifyStateChanged(CoreState.Running);
         Log.Info($"内核已启动：{profile.Name} (PID {Pid})");
     }
 
@@ -380,7 +425,12 @@ public sealed class CoreService : IDisposable
 
     private void SetState(CoreState state)
     {
-        State = state;
+        lock (_gate) State = state;
+        NotifyStateChanged(state);
+    }
+
+    private void NotifyStateChanged(CoreState state)
+    {
         try { StateChanged?.Invoke(state); } catch { }
     }
 

@@ -128,7 +128,7 @@ public sealed class SettingsPage : PageBase
         var download = Ui.Btn(L.T("下载最新版", "Download"), async () =>
         {
             var ok = await Dialogs.RunWithProgressAsync(Host, L.T("下载 sing-box 内核", "Download sing-box"),
-                async progress => await App.Downloader.DownloadAndInstallAsync(progress));
+                async (progress, ct) => await App.Downloader.DownloadAndInstallAsync(progress, ct));
             if (ok)
             {
                 App.Settings.Update(s => s.CorePath = "");
@@ -343,7 +343,10 @@ public sealed class SettingsPage : PageBase
                 s.DelayTestUrl = defaults.DelayTestUrl;
             });
             App.Settings.Flush();
+            App.ApplyRuntimeSettings(themeChanged: true);
+            SingboxGui.App.ApplyTheme(App.Settings.Current.Theme);
             Host.ApplySystemProxy();
+            Host.RefreshTray();
             Host.RebuildAll();
         }, "danger", null, true);
 
@@ -377,15 +380,20 @@ public sealed class SettingsPage : PageBase
         }
 
         var current = Regex.Match(App.Core.CoreVersion ?? "", @"\d+\.\d+\.\d+").Value;
-        if (Version.TryParse(current, out var cur) && Version.TryParse(latest, out var lat) && lat > cur)
+        var hasNewer = Version.TryParse(current, out var cur) && Version.TryParse(latest, out var lat) && lat > cur;
+        if (string.IsNullOrEmpty(current) || hasNewer)
         {
-            var ok = await Dialogs.ConfirmAsync(Host, L.T("发现新版本", "Update available"),
-                L.T($"当前 {current}，最新 {latest}。是否下载并安装？", $"Current {current}, latest {latest}. Download now?"),
-                L.T("下载", "Download"), false);
+            var title = string.IsNullOrEmpty(current)
+                ? L.T("尚未安装内核", "Core not installed")
+                : L.T("发现新版本", "Update available");
+            var message = string.IsNullOrEmpty(current)
+                ? L.T($"未检测到本地内核版本，最新 {latest}。是否下载并安装？", $"No local core version detected. Latest is {latest}. Download now?")
+                : L.T($"当前 {current}，最新 {latest}。是否下载并安装？", $"Current {current}, latest {latest}. Download now?");
+            var ok = await Dialogs.ConfirmAsync(Host, title, message, L.T("下载", "Download"), false);
             if (ok)
             {
                 var done = await Dialogs.RunWithProgressAsync(Host, L.T("更新 sing-box 内核", "Update sing-box"),
-                    async progress => await App.Downloader.DownloadAndInstallAsync(progress));
+                    async (progress, ct) => await App.Downloader.DownloadAndInstallAsync(progress, ct));
                 if (done)
                 {
                     App.Core.RefreshCoreInfo();
