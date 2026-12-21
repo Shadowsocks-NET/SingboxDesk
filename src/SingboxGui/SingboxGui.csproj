@@ -21,6 +21,8 @@
     <InvariantGlobalization>false</InvariantGlobalization>
     <CopyDebugSymbolFilesFromPackages>false</CopyDebugSymbolFilesFromPackages>
     <CopyDocumentationFilesFromPackages>false</CopyDocumentationFilesFromPackages>
+    <IncludeNativeLibrariesForSelfExtract>false</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile>false</EnableCompressionInSingleFile>
   </PropertyGroup>
 
   <ItemGroup>

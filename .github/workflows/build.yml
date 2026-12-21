@@ -4,9 +4,18 @@ on:
   push:
     branches: [main, master]
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: 1
+  DOTNET_NOLOGO: 1
 
 jobs:
   build:
+    name: build & publish win-x64
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -18,15 +27,22 @@ jobs:
         with:
           dotnet-version: 11.0.x
 
-      - name: Restore
-        run: dotnet restore SingboxGui.slnx
+      - name: Publish self-contained portable build
+        shell: pwsh
+        run: |
+          dotnet publish src/SingboxGui/SingboxGui.csproj `
+            -c Release -r win-x64 --self-contained true `
+            -p:PublishSingleFile=true `
+            -p:IncludeNativeLibrariesForSelfExtract=false `
+            -p:EnableCompressionInSingleFile=false `
+            -p:DebugType=None -p:DebugSymbols=false `
+            -o artifacts/win-x64
+          Get-ChildItem -Path artifacts/win-x64 -Filter *.pdb -Recurse | Remove-Item -Force
 
-      - name: Build
-        run: dotnet build SingboxGui.slnx -c Release --no-restore
-
-      - name: Upload build
+      - name: Upload win-x64 artifact
         uses: actions/upload-artifact@v7
         with:
-          name: SingboxDesk-build
-          path: src/SingboxGui/bin/Release/net11.0/
+          name: SingboxDesk-win-x64
+          path: artifacts/win-x64
           if-no-files-found: error
+          retention-days: 7

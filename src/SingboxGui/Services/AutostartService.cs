@@ -29,10 +29,15 @@ public static class AutostartService
 
     internal static string ResolveEntryDll()
     {
-        var loc = Assembly.GetEntryAssembly()?.Location;
-        return !string.IsNullOrWhiteSpace(loc)
-            ? loc
-            : Path.Combine(AppContext.BaseDirectory, "SingboxDesk.dll");
+        if (Environment.GetCommandLineArgs() is [var first, ..] &&
+            first.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+        {
+            var fullPath = Path.GetFullPath(first);
+            if (File.Exists(fullPath)) return fullPath;
+        }
+
+        var name = Assembly.GetEntryAssembly()?.GetName().Name ?? "SingboxDesk";
+        return Path.Combine(AppContext.BaseDirectory, name + ".dll");
     }
 
     public static bool IsSupported => OperatingSystem.IsWindows();

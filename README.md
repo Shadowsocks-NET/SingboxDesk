@@ -94,11 +94,12 @@ dotnet run --project src/SingboxGui/SingboxGui.csproj
 dotnet publish src/SingboxGui/SingboxGui.csproj `
   -c Release -r win-x64 --self-contained true `
   -p:PublishSingleFile=true `
-  -p:IncludeNativeLibrariesForSelfExtract=true `
+  -p:IncludeNativeLibrariesForSelfExtract=false `
+  -p:EnableCompressionInSingleFile=false `
   -o publish/win-x64
 ```
 
-产物在 `publish/win-x64`，可直接分发，无需目标机器预装 .NET。
+产物在 `publish/win-x64`（包含未压缩的单文件托管可执行文件与同目录原生库，不再解压到 `%TEMP%\.net`），可直接分发，无需目标机器预装 .NET。
 
 ## 数据目录
 
@@ -153,8 +154,8 @@ src/SingboxGui/
 
 ## GitHub Actions
 
-- `.github/workflows/build.yml`：push / PR 编译。
-- `.github/workflows/release.yml`：推送 `v*` 标签后，构建 Windows / Linux / macOS 的 x64 与 arm64 自包含单文件包，并创建 GitHub Release。
+- `.github/workflows/build.yml`：push / PR 编译并发布 `win-x64` 自包含便携包。
+- `.github/workflows/release.yml`：推送 `v*` 标签后，构建 Windows / Linux / macOS 的 x64 与 arm64 自包含便携包（关闭单文件本体压缩与原生库自解压），统一打包为 `SingboxDesk-<tag>-<platform>-portable.tar.zst` 并生成 `SHA256SUMS.txt`，随后创建 GitHub Release。
 
 ```bash
 git tag v1.0.0
@@ -165,7 +166,7 @@ git push origin v1.0.0
 
 在 Windows 11 x64 上完成以下回归：
 
-- 自包含单文件 `SingboxDesk.exe` 直接启动，无需预装 .NET。
+- 自包含便携包 `SingboxDesk.exe`（配同目录原生库）直接启动，无需预装 .NET，也不会解压到 `%TEMP%\.net`。
 - 默认配置首次生成并通过 `sing-box check`；连接后 Clash API `/version` 可访问，Mixed 入站可代理 HTTPS。
 - Clash YAML 订阅（2 节点 / 3 组 / 6 条规则）转换、校验并导入为配置。
 - 规则集远程下载、挂载 `route.rule_set`、创建引用规则后再次通过校验。

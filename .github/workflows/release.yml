@@ -7,32 +7,37 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: 1
+  DOTNET_NOLOGO: 1
 
 jobs:
   publish:
+    name: Build ${{ matrix.rid }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: windows-latest
             rid: win-x64
-            archive: zip
+            exe: SingboxDesk.exe
           - os: windows-latest
             rid: win-arm64
-            archive: zip
+            exe: SingboxDesk.exe
           - os: ubuntu-latest
             rid: linux-x64
-            archive: tar.gz
+            exe: SingboxDesk
           - os: ubuntu-latest
             rid: linux-arm64
-            archive: tar.gz
+            exe: SingboxDesk
           - os: macos-15
             rid: osx-arm64
-            archive: tar.gz
+            exe: SingboxDesk
           - os: macos-15-intel
             rid: osx-x64
-            archive: tar.gz
+            exe: SingboxDesk
 
     runs-on: ${{ matrix.os }}
 
@@ -56,56 +61,108 @@ jobs:
             echo "value=0.0.0-dev" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Publish
+      - name: Publish self-contained portable build
         shell: bash
         run: |
+          set -euo pipefail
+          out="artifacts/${{ matrix.rid }}"
           dotnet publish src/SingboxGui/SingboxGui.csproj \
             -c Release \
-            -r ${{ matrix.rid }} \
+            -r "${{ matrix.rid }}" \
             --self-contained true \
             -p:PublishSingleFile=true \
-            -p:IncludeNativeLibrariesForSelfExtract=true \
+            -p:IncludeNativeLibrariesForSelfExtract=false \
+            -p:EnableCompressionInSingleFile=false \
             -p:DebugType=None \
             -p:DebugSymbols=false \
-            -p:Version=${{ steps.version.outputs.value }} \
-            -o publish/${{ matrix.rid }}
+            -p:Version="${{ steps.version.outputs.value }}" \
+            -o "$out"
+          find "$out" -type f -name '*.pdb' -delete
+          test -f "$out/${{ matrix.exe }}"
 
-      - name: Package (Windows)
-        if: matrix.archive == 'zip'
-        shell: pwsh
-        run: |
-          Compress-Archive -Path "publish/${{ matrix.rid }}/*" -DestinationPath "SingboxDesk-${{ steps.version.outputs.value }}-${{ matrix.rid }}.zip"
-
-      - name: Package (Linux / macOS)
-        if: matrix.archive == 'tar.gz'
-        shell: bash
-        run: |
-          tar -czf "SingboxDesk-${{ steps.version.outputs.value }}-${{ matrix.rid }}.tar.gz" -C "publish/${{ matrix.rid }}" .
-
-      - name: Upload artifact
+      - name: Upload build artifact
         uses: actions/upload-artifact@v7
         with:
-          name: SingboxDesk-${{ matrix.rid }}
-          path: |
-            SingboxDesk-*.zip
-            SingboxDesk-*.tar.gz
+          name: build-${{ matrix.rid }}
+          path: artifacts/${{ matrix.rid }}
           if-no-files-found: error
+          retention-days: 3
 
-  create-release:
+  package:
+    name: Package and release
     needs: publish
-    if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
-      - name: Download artifacts
+      - name: Download all build artifacts
         uses: actions/download-artifact@v8
         with:
-          path: dist
-          merge-multiple: true
+          pattern: build-*
+          path: artifacts
+
+      - name: Resolve release tag
+        id: tag
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            echo "value=${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
+          else
+            echo "value=v0.0.0-dev" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zstd
+
+      - name: Create archives and checksums
+        shell: bash
+        env:
+          TAG: ${{ steps.tag.outputs.value }}
+        run: |
+          set -euo pipefail
+          safe_tag="${TAG//\//-}"
+          assets="$GITHUB_WORKSPACE/assets"
+          rm -rf "$assets" stage
+          mkdir -p "$assets" stage
+
+          for rid in win-x64 win-arm64 linux-x64 linux-arm64 osx-x64 osx-arm64; do
+            case "$rid" in
+              win-x64)     platform="windows-x64";   exe="SingboxDesk.exe" ;;
+              win-arm64)   platform="windows-arm64"; exe="SingboxDesk.exe" ;;
+              linux-x64)   platform="linux-x64";     exe="SingboxDesk" ;;
+              linux-arm64) platform="linux-arm64";   exe="SingboxDesk" ;;
+              osx-x64)     platform="macos-x64";     exe="SingboxDesk" ;;
+              osx-arm64)   platform="macos-arm64";   exe="SingboxDesk" ;;
+            esac
+
+            src="artifacts/build-$rid"
+            outdir="stage/$rid"
+            mkdir -p "$outdir"
+            cp -a "$src"/. "$outdir/"
+            find "$outdir" -type f -name '*.pdb' -delete
+            chmod +x "$outdir/$exe"
+            ( cd "$outdir" && LC_ALL=C tar -cf "$GITHUB_WORKSPACE/stage/$rid.tar" -- * )
+            zstd -19 -T0 -f "stage/$rid.tar" -o "$assets/SingboxDesk-${safe_tag}-${platform}-portable.tar.zst"
+          done
+
+          rm -f "$assets/SHA256SUMS.txt"
+          ( cd "$assets" && LC_ALL=C sha256sum * > SHA256SUMS.txt )
+
+      - name: Upload packaged release assets
+        uses: actions/upload-artifact@v7
+        with:
+          name: SingboxDesk-release-assets
+          path: assets/*
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Create release
+        if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/*
+          files: assets/*
           generate_release_notes: true
           draft: false
           prerelease: ${{ contains(github.ref_name, '-') }}
