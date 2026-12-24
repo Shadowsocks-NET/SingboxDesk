@@ -32,7 +32,7 @@ jobs:
           - os: ubuntu-latest
             rid: linux-arm64
             exe: SingboxDesk
-          - os: macos-15
+          - os: macos-15-intel
             rid: osx-arm64
             exe: SingboxDesk
           - os: macos-15-intel
