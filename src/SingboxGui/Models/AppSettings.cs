@@ -10,6 +10,9 @@ public sealed class AppSettings
     /// <summary>system | light | dark</summary>
     public string Theme { get; set; } = "system";
 
+    /// <summary>auto | off | christmas | halloween | spring | midautumn | dragonboat | aprilfools | newyear</summary>
+    public string SeasonalEasterEgg { get; set; } = "auto";
+
     /// <summary>zh | en</summary>
     public string Language { get; set; } = "zh";
 

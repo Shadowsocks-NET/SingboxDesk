@@ -22,6 +22,9 @@ public sealed class AppServices : IDisposable
     public CoreDownloadService Downloader { get; }
 
     public event Action? RuntimeSettingsChanged;
+    public event Action? SeasonalSettingsChanged;
+
+    public void RaiseSeasonalSettingsChanged() => SeasonalSettingsChanged?.Invoke();
 
     public AppServices()
     {

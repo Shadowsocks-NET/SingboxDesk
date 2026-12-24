@@ -22,6 +22,7 @@ public sealed class SettingsPage : PageBase
     private readonly TextBlock _status;
     private readonly ComboBox _theme;
     private readonly ComboBox _language;
+    private readonly ComboBox _seasonal;
 
     public SettingsPage(MainWindow host) : base(host)
     {
@@ -36,6 +37,19 @@ public sealed class SettingsPage : PageBase
         _theme = Ui.Combo(new[] { L.T("跟随系统", "System"), L.T("浅色", "Light"), L.T("深色", "Dark") },
             App.Settings.Current.Theme switch { "light" => 1, "dark" => 2, _ => 0 });
         _language = Ui.Combo(new[] { "简体中文", "English" }, L.IsChinese ? 0 : 1);
+        var currentSeasonal = string.IsNullOrWhiteSpace(App.Settings.Current.SeasonalEasterEgg)
+            ? SeasonalTheme.ModeAuto
+            : App.Settings.Current.SeasonalEasterEgg;
+        var seasonalIndex = 0;
+        for (var i = 0; i < SeasonalTheme.Modes.Count; i++)
+        {
+            if (string.Equals(SeasonalTheme.Modes[i], currentSeasonal, StringComparison.OrdinalIgnoreCase))
+            {
+                seasonalIndex = i;
+                break;
+            }
+        }
+        _seasonal = Ui.Combo(SeasonalTheme.Modes.Select(SeasonalTheme.ModeLabel).ToArray(), seasonalIndex);
 
         var header = Header(L.T("设置", "Settings"), L.T("内核、外观、启动与网络", "Core, appearance, startup and network"));
 
@@ -187,7 +201,23 @@ public sealed class SettingsPage : PageBase
             Dispatcher.UIThread.Post(() => Host.RebuildAll());
         };
 
-        return Section(L.T("外观", "Appearance"), L.T("切换后界面会立即重建", "The UI reloads immediately"), themeRow);
+        _seasonal.SelectionChanged += (_, _) =>
+        {
+            var idx = _seasonal.SelectedIndex;
+            if (idx < 0 || idx >= SeasonalTheme.Modes.Count) return;
+            var mode = SeasonalTheme.Modes[idx];
+            if (string.Equals(App.Settings.Current.SeasonalEasterEgg, mode, StringComparison.OrdinalIgnoreCase)) return;
+            App.Settings.Update(s => s.SeasonalEasterEgg = mode);
+            App.RaiseSeasonalSettingsChanged();
+        };
+
+        var seasonalField = Ui.Field(
+            L.T("节日彩蛋（MC 风格）", "Seasonal Easter eggs (MC style)"),
+            _seasonal,
+            L.T("默认按日期自动触发圣诞、万圣节、春节等像素风彩蛋；也可以手动切换预览或关闭。",
+                "Automatically shows pixel-art themes on Christmas, Halloween, Spring Festival, and more. You can also preview or disable them here."));
+
+        return Section(L.T("外观", "Appearance"), L.T("切换后界面会立即重建", "The UI reloads immediately"), themeRow, seasonalField);
     }
 
     private string SelectedTheme() => _theme.SelectedIndex switch { 1 => "light", 2 => "dark", _ => "system" };
@@ -325,6 +355,7 @@ public sealed class SettingsPage : PageBase
             App.Settings.Update(s =>
             {
                 s.Theme = defaults.Theme;
+                s.SeasonalEasterEgg = defaults.SeasonalEasterEgg;
                 s.Language = defaults.Language;
                 s.LogLevel = defaults.LogLevel;
                 s.LaunchAtLogin = false;

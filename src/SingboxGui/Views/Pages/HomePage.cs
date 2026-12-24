@@ -14,6 +14,13 @@ public sealed class HomePage : PageBase
     private readonly TextBlock _stateTitle;
     private readonly TextBlock _stateSub;
     private readonly StackPanel _stateBadge;
+    private readonly Border _heroCard;
+    private readonly SeasonalPixelIcon _heroSeasonalIcon = new(20);
+    private readonly SeasonalParticleCanvas _heroParticles = new(particleCount: 16);
+    private readonly Border _heroSplashBadge;
+    private readonly TextBlock _heroSplashText;
+    private readonly ScaleTransform _heroSplashScale = new(1, 1);
+    private readonly DispatcherTimer _splashPulseTimer;
     private readonly Button _connectBtn;
     private readonly ComboBox _profileCombo;
     private readonly ToggleSwitch _proxySwitch;
@@ -37,6 +44,7 @@ public sealed class HomePage : PageBase
     private bool _pollingConnections;
     private bool _suppressSwitches;
     private bool _suppressProfileChange;
+    private double _pulsePhase;
 
     public HomePage(MainWindow host) : base(host)
     {
@@ -72,7 +80,40 @@ public sealed class HomePage : PageBase
         });
         _proxySwitch.Content = Ui.T(L.T("系统代理", "System proxy"), 11.5, Palette.TextMuted);
 
-        var hero = BuildHero();
+        _heroSplashText = new TextBlock
+        {
+            FontSize = 11.5,
+            FontWeight = FontWeight.Bold,
+            FontFamily = Ui.UiFont,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        var heroSplashTransform = new TransformGroup();
+        heroSplashTransform.Children.Add(_heroSplashScale);
+        heroSplashTransform.Children.Add(new RotateTransform(-3.0));
+        _heroSplashBadge = new Border
+        {
+            Child = _heroSplashText,
+            Padding = new Thickness(8, 2),
+            CornerRadius = new CornerRadius(5),
+            BorderThickness = new Thickness(1),
+            VerticalAlignment = VerticalAlignment.Center,
+            Cursor = new Avalonia.Input.Cursor(Avalonia.Input.StandardCursorType.Hand),
+            IsVisible = false,
+            RenderTransform = heroSplashTransform,
+            RenderTransformOrigin = RelativePoint.Center
+        };
+        _heroSplashBadge.PointerPressed += (_, _) => Host.CycleSeasonalSplash();
+
+        _splashPulseTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(60) };
+        _splashPulseTimer.Tick += (_, _) =>
+        {
+            _pulsePhase += 0.14;
+            var s = 1.0 + Math.Sin(_pulsePhase) * 0.045;
+            _heroSplashScale.ScaleX = s;
+            _heroSplashScale.ScaleY = s;
+        };
+
+        var hero = BuildHero(out _heroCard);
 
         var stats = BuildStats(out _upValue, out _upTotal, out _downValue, out _downTotal,
             out _connValue, out _connSub, out _uptimeValue, out _uptimeSub);
@@ -101,6 +142,8 @@ public sealed class HomePage : PageBase
         App.Clash.Traffic += OnTraffic;
         App.Settings.Changed += OnSettingsChanged;
         App.Profiles.Changed += OnProfilesChanged;
+        Host.SeasonChanged += OnSeasonChanged;
+        Host.PropertyChanged += OnHostPropertyChanged;
 
         _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1000) };
         _timer.Tick += OnTick;
@@ -109,14 +152,23 @@ public sealed class HomePage : PageBase
         RefreshProfiles();
         RefreshState();
         RefreshDetails();
+        ApplySeasonalHero();
     }
 
     // ---------------------------------------------------------------- build
 
-    private Control BuildHero()
+    private Control BuildHero(out Border heroCard)
     {
+        var badgeRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { _stateBadge, _heroSeasonalIcon, _heroSplashBadge }
+        };
+
         var left = new StackPanel { Spacing = 7, VerticalAlignment = VerticalAlignment.Center };
-        left.Children.Add(_stateBadge);
+        left.Children.Add(badgeRow);
         left.Children.Add(_stateTitle);
         left.Children.Add(_stateSub);
 
@@ -128,12 +180,88 @@ public sealed class HomePage : PageBase
         right.Children.Add(_connectBtn);
         right.Children.Add(Ui.Row(14, _tunSwitch, _proxySwitch));
 
-        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Thickness(22) };
         grid.Children.Add(left);
         Grid.SetColumn(right, 1);
         grid.Children.Add(right);
 
-        return Ui.Card(grid, 22);
+        var content = new Grid();
+        content.Children.Add(_heroParticles);
+        content.Children.Add(grid);
+
+        heroCard = Ui.Card(content, 0);
+        heroCard.ClipToBounds = true;
+        return heroCard;
+    }
+
+    private void OnSeasonChanged() => Dispatcher.UIThread.Post(ApplySeasonalHero);
+
+    private void OnHostPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
+    {
+        if (e.Property == Window.WindowStateProperty || e.Property == IsVisibleProperty)
+            SyncSeasonalHeroAnimation();
+    }
+
+    private void ApplySeasonalHero()
+    {
+        var kind = Host.ActiveSeason;
+        var isDark = Palette.IsDark;
+        _heroSeasonalIcon.Kind = kind;
+
+        if (kind == SeasonalKind.None)
+        {
+            _heroCard.Background = Palette.CardBg;
+            _heroCard.BorderBrush = Palette.CardBorder;
+            _heroSplashBadge.IsVisible = false;
+            _heroParticles.Configure(SeasonalKind.None, isDark);
+            SyncSeasonalHeroAnimation();
+            return;
+        }
+
+        var palette = SeasonalTheme.GetPalette(kind);
+        var bgStart = Color.Parse(isDark ? palette.DarkBgStart : palette.LightBgStart);
+        var bgEnd = Color.Parse(isDark ? palette.DarkBgEnd : palette.LightBgEnd);
+        var borderColor = Color.Parse(isDark ? palette.DarkBorder : palette.LightBorder);
+        var splashColor = Color.Parse(isDark ? palette.DarkSplash : palette.LightSplash);
+
+        _heroCard.Background = new LinearGradientBrush
+        {
+            StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative),
+            EndPoint = new RelativePoint(1, 0, RelativeUnit.Relative),
+            GradientStops =
+            [
+                new GradientStop(bgStart, 0),
+                new GradientStop(bgEnd, 1),
+            ],
+        };
+        _heroCard.BorderBrush = new SolidColorBrush(borderColor);
+
+        _heroSplashText.Text = SeasonalTheme.PickSplash(kind, L.IsChinese, Host.SplashIndex);
+        _heroSplashText.Foreground = new SolidColorBrush(splashColor);
+        _heroSplashBadge.Background = new SolidColorBrush(Color.FromArgb(isDark ? (byte)56 : (byte)42, splashColor.R, splashColor.G, splashColor.B));
+        _heroSplashBadge.BorderBrush = new SolidColorBrush(Color.FromArgb(isDark ? (byte)110 : (byte)90, splashColor.R, splashColor.G, splashColor.B));
+        _heroSplashBadge.IsVisible = true;
+        var seasonName = SeasonalTheme.DisplayName(kind);
+        ToolTip.SetTip(_heroSplashBadge, seasonName.Length > 0 ? $"{seasonName} · {SeasonalTheme.ClickHint}" : SeasonalTheme.ClickHint);
+
+        _heroParticles.Configure(kind, isDark);
+        SyncSeasonalHeroAnimation();
+    }
+
+    private void SyncSeasonalHeroAnimation()
+    {
+        var active = Host.IsSeasonalAnimationActive;
+        _heroParticles.SetHostActive(active);
+        if (active)
+        {
+            _splashPulseTimer.Start();
+        }
+        else
+        {
+            _splashPulseTimer.Stop();
+            _heroSplashScale.ScaleX = 1;
+            _heroSplashScale.ScaleY = 1;
+        }
     }
 
     private static Control BuildStats(out TextBlock upValue, out TextBlock upTotal,
@@ -562,10 +690,14 @@ public sealed class HomePage : PageBase
     public override void Dispose()
     {
         _timer.Stop();
+        _splashPulseTimer.Stop();
+        _heroParticles.Dispose();
         App.Core.StateChanged -= OnCoreState;
         App.Core.OutputLine -= OnCoreOutput;
         App.Clash.Traffic -= OnTraffic;
         App.Settings.Changed -= OnSettingsChanged;
         App.Profiles.Changed -= OnProfilesChanged;
+        Host.SeasonChanged -= OnSeasonChanged;
+        Host.PropertyChanged -= OnHostPropertyChanged;
     }
 }
